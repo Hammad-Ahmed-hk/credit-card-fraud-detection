@@ -2,14 +2,14 @@
 Credit Card Fraud Detection — Streamlit App
 ============================================
 Trained model: Random Forest (fraud_detection_rf_model.pkl)
-Features     : V1–V28 (PCA-transformed) + scaled_Amount + scaled_Time
+Features     : V1–V28 (PCA-transformed) + Amount + Time
 Run with     : streamlit run app.py
 """
 
 import streamlit as st
 import numpy as np
 import pickle
-import os
+import json
 from pathlib import Path
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -187,40 +187,23 @@ else:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Feature definitions (30 features = V1-V28 + scaled_Amount + scaled_Time)
+# Feature definitions (30 features = V1-V28 + Amount + Time)
 # ─────────────────────────────────────────────────────────────────────────────
 PCA_FEATURES   = [f"V{i}" for i in range(1, 29)]
-ALL_FEATURES   = PCA_FEATURES + ["scaled_Amount", "scaled_Time"]
+ALL_FEATURES   = PCA_FEATURES + ["Amount", "Time"]
 
-# Top-5 feature importances from notebook outputs
-TOP_FEATURES = {
-    "V14": 0.2148,
-    "V10": 0.1087,
-    "V4":  0.1079,
-    "V17": 0.0899,
-    "V12": 0.0805,
-    "V11": 0.0601,
-    "V7":  0.0520,
-    "V3":  0.0410,
-}
-
-# Typical fraud-pattern ranges per feature (for the slider hints)
-FEATURE_HINTS = {
-    "V14": (-20, 20, "Most discriminative fraud feature"),
-    "V10": (-20, 20, "2nd most important"),
-    "V4":  (-10, 20, "3rd most important"),
-    "V17": (-20, 10, "4th most important"),
-    "V12": (-20, 10, "5th most important"),
-}
+# Written by train.py
+METRICS = json.loads(Path("metrics.json").read_text())
+TOP_FEATURES = dict(sorted(METRICS["importances"].items(), key=lambda kv: -kv[1])[:8])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Hero Banner
 # ─────────────────────────────────────────────────────────────────────────────
-st.markdown("""
+st.markdown(f"""
 <div class="hero-banner">
   <div class="hero-title">🛡️ Fraud Shield</div>
-  <div class="hero-sub">Credit Card Fraud Detection · Random Forest · AUC-ROC 1.0000</div>
+  <div class="hero-sub">Credit Card Fraud Detection · Random Forest · PR-AUC {METRICS["pr_auc"]:.4f}</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -262,19 +245,8 @@ with sidebar:
     st.markdown("---")
 
     # ── Presets ──────────────────────────────────────────────────────────────
-    # Values extracted from notebook demo (fraud sample → prediction 99.98%)
-    FRAUD_PRESET = {
-        "V1": -1.3598, "V2": -0.0728, "V3":  2.5363, "V4":  1.3782,
-        "V5": -0.3383, "V6":  0.4624, "V7":  0.2396, "V8":  0.0987,
-        "V9":  0.3638, "V10": -0.7142,"V11":  0.0,   "V12": -0.8001,
-        "V13": -0.4170,"V14": -5.8038,"V15":  0.0,   "V16": -0.4668,
-        "V17": -2.4130,"V18": -0.7,   "V19":  0.0,   "V20":  0.0,
-        "V21":  0.0,   "V22":  0.0,   "V23":  0.0,   "V24":  0.0,
-        "V25":  0.0,   "V26":  0.0,   "V27":  0.0,   "V28":  0.0,
-        "scaled_Amount": 1.5, "scaled_Time": -0.5,
-    }
-    LEGIT_PRESET = {f"V{i}": 0.0 for i in range(1, 29)}
-    LEGIT_PRESET.update({"scaled_Amount": -0.35, "scaled_Time": 0.2})
+    FRAUD_PRESET = METRICS["fraud_example"]
+    LEGIT_PRESET = METRICS["legit_example"]
 
     if input_mode in ("Load preset (fraud demo)", "Load preset (legit demo)"):
         preset = FRAUD_PRESET if "fraud" in input_mode else LEGIT_PRESET
@@ -284,7 +256,7 @@ with sidebar:
     # ── Paste mode ────────────────────────────────────────────────────────────
     if input_mode == "Paste raw values":
         raw = st.text_area(
-            "Paste 30 comma-separated values (V1–V28, scaled_Amount, scaled_Time)",
+            "Paste 30 comma-separated values (V1–V28, Amount, Time)",
             placeholder="-1.35,-0.07,2.53,...",
             height=100,
         )
@@ -316,20 +288,15 @@ with sidebar:
                     value=default_val,
                     format="%.4f",
                     step=0.1,
-                    key=f"feat_{feat}",
+                    key=f"{input_mode}_{feat}",
                 )
 
-        st.markdown("**Engineered Features**")
-        feat_values["scaled_Amount"] = st.number_input(
-            "scaled_Amount  (StandardScaler applied)",
-            value=float(preset.get("scaled_Amount", 0.0)),
-            format="%.4f", step=0.1, key="scaled_amount",
-        )
-        feat_values["scaled_Time"] = st.number_input(
-            "scaled_Time  (StandardScaler applied)",
-            value=float(preset.get("scaled_Time", 0.0)),
-            format="%.4f", step=0.1, key="scaled_time",
-        )
+        st.markdown("**Transaction details**")
+        for feat, label in (("Amount", "Amount (EUR)"), ("Time", "Time (seconds since first transaction)")):
+            feat_values[feat] = st.number_input(
+                label, value=float(preset.get(feat, 0.0)),
+                format="%.4f", step=1.0, key=f"{input_mode}_{feat}",
+            )
 
     st.markdown("---")
     predict_btn = st.button("🔍  Analyse Transaction", use_container_width=True)
@@ -342,20 +309,11 @@ with main_col:
 
     # ── Model performance strip ───────────────────────────────────────────────
     st.markdown('<div class="section-title">Model Performance (Test Set)</div>', unsafe_allow_html=True)
-    st.markdown("""
-    <div class="metric-row">
-      <div class="metric-card green"><div class="label">Random Forest AUC</div><div class="value">1.0000</div></div>
-      <div class="metric-card blue"><div class="label">Accuracy</div><div class="value">100%</div></div>
-      <div class="metric-card amber"><div class="label">Precision (Fraud)</div><div class="value">1.00</div></div>
-      <div class="metric-card red"><div class="label">Recall (Fraud)</div><div class="value">1.00</div></div>
-    </div>
-    <div class="metric-row">
-      <div class="metric-card amber"><div class="label">Logistic Reg AUC</div><div class="value">0.9890</div></div>
-      <div class="metric-card blue"><div class="label">Decision Tree AUC</div><div class="value">0.9973</div></div>
-      <div class="metric-card green"><div class="label">Balancing (SMOTE)</div><div class="value">566 K</div></div>
-      <div class="metric-card amber"><div class="label">Train/Test Split</div><div class="value">75/25</div></div>
-    </div>
-    """, unsafe_allow_html=True)
+    cards = [("green", "PR-AUC", "pr_auc"), ("blue", "ROC-AUC", "roc_auc"),
+             ("amber", "Precision (Fraud)", "precision"), ("red", "Recall (Fraud)", "recall")]
+    st.markdown('<div class="metric-row">' + "".join(
+        f'<div class="metric-card {c}"><div class="label">{label}</div><div class="value">{METRICS[k]:.2f}</div></div>'
+        for c, label, k in cards) + '</div>', unsafe_allow_html=True)
 
     # ── Prediction result ─────────────────────────────────────────────────────
     st.markdown('<div class="section-title">Prediction Result</div>', unsafe_allow_html=True)
@@ -453,32 +411,11 @@ with info_col:
       <div class="info-item"><div class="k">Fraud records</div><div class="v">473 (0.17%)</div></div>
       <div class="info-item"><div class="k">Imbalance ratio</div><div class="v">599 : 1</div></div>
       <div class="info-item"><div class="k">Balancing method</div><div class="v">SMOTE</div></div>
-      <div class="info-item"><div class="k">After SMOTE</div><div class="v">566,506</div></div>
-      <div class="info-item"><div class="k">Feature scaling</div><div class="v">StandardScaler</div></div>
+      <div class="info-item"><div class="k">SMOTE applied to</div><div class="v">Training data only</div></div>
+      <div class="info-item"><div class="k">Train/test split</div><div class="v">80 / 20</div></div>
       <div class="info-item"><div class="k">PCA features</div><div class="v">V1 – V28</div></div>
     </div>
     """, unsafe_allow_html=True)
-
-    st.markdown('<div class="section-title">Models Trained</div>', unsafe_allow_html=True)
-
-    models_info = [
-        ("Random Forest",       "100 trees · max_depth=15",          "AUC 1.0000", "green"),
-        ("Decision Tree",       "max_depth=10 · min_samples_split=5","AUC 0.9973", "blue"),
-        ("Logistic Regression", "max_iter=1000 · solver=lbfgs",      "AUC 0.9890", "amber"),
-    ]
-    for name, params, score, color in models_info:
-        badge = {"green": "#22c55e", "blue": "#60a5fa", "amber": "#f0a500"}[color]
-        st.markdown(f"""
-        <div class="info-item" style="margin-bottom:8px;">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <div>
-              <div class="v">{name}</div>
-              <div class="k" style="margin-top:2px;">{params}</div>
-            </div>
-            <div style="font-family:'JetBrains Mono',monospace; font-size:0.82rem; font-weight:700; color:{badge};">{score}</div>
-          </div>
-        </div>
-        """, unsafe_allow_html=True)
 
     st.markdown('<div class="section-title">Current Input Preview</div>', unsafe_allow_html=True)
     if "feat_values" in dir() and feat_values:
@@ -499,23 +436,14 @@ with info_col:
     with st.expander("How to use / FAQ"):
         st.markdown("""
 **What model is used?**  
-Random Forest (100 trees, max_depth=15) — the best-performing model in the notebook with AUC-ROC = 1.0000 on the SMOTE-balanced test set.
+A Random Forest with 100 trees and max_depth=15, trained by `train.py`.
 
 **What are V1–V28?**  
-These are PCA-transformed principal components from the original transaction data. The raw features were anonymised for privacy.
+PCA-transformed features. The original data was anonymised for privacy.
 
-**What is scaled_Amount / scaled_Time?**  
-The original `Amount` and `Time` columns were standardised using `StandardScaler` (mean=0, std=1) and then added as `scaled_Amount` and `scaled_Time`.
-
-**How to generate real predictions?**  
-1. Run the notebook end-to-end — it saves `fraud_detection_rf_model.pkl`.  
-2. Place that `.pkl` next to `app.py`.  
-3. Run `streamlit run app.py`.
-
-**SMOTE imbalance?**  
-The original data had a 599:1 class imbalance. SMOTE synthesised new fraud samples bringing both classes to 283 253 each before training.
+**How was it tested?**  
+On 20% of the data held out before SMOTE, so no synthetic rows are in the test set.
         """)
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Footer
